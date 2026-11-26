@@ -316,6 +316,13 @@ def merge(baseline: list[dict], official: list[dict], overrides: list[dict]) -> 
         events[identity(event)]=event
     official_by_key={identity(e):e for e in official}
     for event in overrides:
+        if event.get("fields"):
+            current=events.get(identity(event))
+            # Field corrections are scoped to a specific fixture date. Preserve
+            # its identity, kick-off and other live source fields.
+            if current and current["start"][:10]==event.get("date"):
+                events[identity(event)]=dict(current,**event["fields"])
+            continue
         current=official_by_key.get(identity(event))
         # A temporary postponement override expires automatically after the club
         # publishes a genuinely different kick-off time.

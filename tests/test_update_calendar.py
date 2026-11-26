@@ -73,4 +73,13 @@ class Tests(unittest.TestCase):
         merged=updater.merge([old],[confirmed],[old])
         self.assertEqual(merged,[confirmed])
 
+    def test_venue_correction_survives_repeated_stale_source_updates(self):
+        event=dict(self.event,competition="亚冠",round="第6轮",start="2026-12-03T18:00:00+08:00",away="柴桢",source="上海申花官网")
+        correction={"competition":"亚冠","round":"第6轮","home":"上海申花","away":"柴桢","date":"2026-12-03","fields":{"venue":"昆山奥体中心体育场"}}
+        merged=updater.merge([event],[event],[correction])
+        again=updater.merge(merged,[event],[correction])
+        self.assertEqual(again[0]["venue"],"昆山奥体中心体育场")
+        self.assertEqual(updater.uid(again[0]),updater.uid(event))
+        self.assertEqual(again[0]["start"],event["start"])
+
 if __name__=="__main__": unittest.main()
