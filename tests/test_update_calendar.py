@@ -82,4 +82,30 @@ class Tests(unittest.TestCase):
         self.assertEqual(updater.uid(again[0]),updater.uid(event))
         self.assertEqual(again[0]["start"],event["start"])
 
+    def test_cross_year_revision_and_duplicate(self):
+        event=dict(self.event,competition="亚冠二级",round="1/8决赛首回合",away="狮城水手",
+                   start="2027-02-10T20:15:00+08:00",revision="2026-12-17",source="AFC官网")
+        stale=dict(event,revision="2026-12-16",start="2027-02-11T19:00:00+08:00")
+        club=dict(stale,source="上海申花官网",round="第1轮",away="新加坡狮城水手")
+        del club["revision"]
+        fresh=dict(stale,revision="2027-01-01")
+        self.assertEqual(updater.merge([event],[club,stale,event],[]),[event])
+        self.assertEqual(updater.merge([event],[fresh,stale],[]),[fresh])
+        self.assertEqual(updater.uid(fresh),updater.uid(event))
+        self.assertNotEqual(updater.uid(self.event),updater.uid(dict(self.event,start=event["start"])))
+
+    def test_knockout_layout(self):
+        raw="""R16-5 Shanghai Shenhua FC (CHN) vs Lion City Sailors FC (SGP) 20:15
+        R16-5 Lion City Sailors FC (SGP) vs Shanghai Shenhua FC (CHN) 20:15
+        QF3 Shanghai Shenhua FC (CHN) / Lion City Sailors FC (SGP) vs FC Seoul (KOR) TBC
+        as of 17 December 2026"""
+        layout="""10 Feb 2027
+        R16-5 vs 20:15 Shanghai Stadium, Shanghai
+
+        17 Feb 2027
+        R16-5 vs 20:15 Jalan Besar Stadium, Singapore"""
+        games=updater.knockout(raw,layout,"亚冠二级","test")
+        self.assertEqual([(e["start"][:10],e["home"]) for e in games],
+                         [("2027-02-10","上海申花"),("2027-02-17","狮城水手")])
+
 if __name__=="__main__": unittest.main()

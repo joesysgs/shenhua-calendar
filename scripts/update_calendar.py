@@ -76,7 +76,10 @@ def base_identity(event: dict) -> str:
     return "|".join((competition, event["home"], event["away"]))
 
 def identity(event: dict) -> str:
-    return "|".join((base_identity(event),str(event.get("round") or "")))
+    # Preserve published 2026 identifiers.
+    year=(event.get("start") or event.get("date") or "2026")[:4]
+    prefix="" if year=="2026" else year+"|"
+    return prefix+"|".join((base_identity(event),str(event.get("round") or "")))
 
 def value(raw: dict, *keys: str):
     for key in keys:
@@ -127,7 +130,7 @@ def parse_official(raw: dict, config: dict) -> dict | None:
     chinese_rounds={"第一轮":"第1轮","第二轮":"第2轮","第三轮":"第3轮","第四轮":"第4轮","第五轮":"第5轮","第六轮":"第6轮","第七轮":"第7轮","第八轮":"第8轮"}
     round_text=chinese_rounds.get(round_text,round_text)
     number=re.search(r"(\d+)",round_text)
-    if number: round_text=f"第{number.group(1)}轮"
+    if number and not re.search("决赛|回合",round_text): round_text=f"第{number.group(1)}轮"
     venue=str(value(stadium,"stadium_name") or value(raw,"stadium_name","venue","match_address","address","stadium") or "待定")
     status=str(value(raw,"match_status_text","status_name","match_status_name","status","match_status") or "scheduled")
     if any(x in status.lower() for x in ("延期","推迟","待定","postpon")): status="postponed"
@@ -143,11 +146,12 @@ def fetch_official(config: dict) -> list[dict]:
     events={}
     for raw in walk(payload):
         event=parse_official(raw,config)
-        if event and datetime.fromisoformat(event["start"]).year==year_for(config): events[identity(event)]=event
+        if event and datetime.fromisoformat(event["start"]).year in (year_for(config),year_for(config)+1): events[identity(event)]=event
     return sorted(events.values(),key=lambda e:e["start"])
 
 def clean_team_name(name: str) -> str:
     aliases={
+        "Lion City Sailors FC":"狮城水手","Lion City Sailor FC":"狮城水手","Lion City Sailors":"狮城水手","新加坡狮城水手":"狮城水手",
         "Shanghai Shenhua FC":"上海申花","Shanghai Shenhua":"上海申花",
         "FC Machida Zelvia":"町田泽维亚","Tampines Rovers FC":"淡滨尼流浪者",
         "Preah Khan Reach Svay Rieng FC":"柏威夏瑞恩格",
@@ -187,6 +191,58 @@ def afc_dates(text: str, year: int) -> dict[int, datetime]:
         dates[int(md)]=datetime(int(found_year),MONTHS[month],int(day))
     return dates
 
+def knockout(raw, layout, competition, url):
+    revision=re.search(r"as of\s+(\d+ \w+ \d{4})",raw,re.I)
+    if not revision: return []
+    version=datetime.strptime(revision[1],"%d %B %Y").date().isoformat()
+    lines=layout.splitlines()
+    dates=[]
+    rows=[]
+    code=r"\b(R16|QF|SF|F)-?\d*\b"
+    for i,line in enumerate(lines):
+        date=re.match(r"\s*(\d{1,2}) (\w+) (\d{4})",line)
+        if date and date[2] in MONTHS:
+            dates.append((i,datetime(int(date[3]),MONTHS[date[2]],int(date[1]))))
+        if re.search(code,line) and re.search(r"\bvs\b",line): rows.append(i)
+    result=[]
+    seen={}
+    for row in re.finditer(code+r"\s+([^/()]+?)\s*\(([A-Z]{3})\)\s+vs\s+([^/()]+?)\s*\(([A-Z]{3})\)\s+(\d\d?:\d\d|TBC)", " ".join(raw.split())):
+        stage,home,country,away,_,time=row.groups()
+        key=row[0].split()[0]
+        n=seen.get(key,0)
+        seen[key]=n+1
+        home,away=clean_team_name(home),clean_team_name(away)
+        if "上海申花" not in (home,away) or time=="TBC" or country not in COUNTRY_TZ: continue
+        indices=[i for i in rows if re.search(code,lines[i])[0]==key]
+        if n>=len(indices) or not dates: continue
+        i=indices[n]
+        nearest=sorted((abs(j-i),d) for j,d in dates)
+        if nearest[0][0]>3 or len(nearest)>1 and nearest[0][0]==nearest[1][0]: continue
+        h,m=map(int,time.split(":"))
+        start=nearest[0][1].replace(hour=h,minute=m,tzinfo=ZoneInfo(COUNTRY_TZ[country])).astimezone(ZoneInfo("Asia/Shanghai"))
+        venue=lines[i].partition(time)[2].strip() or "待定"
+        venue={"Shanghai Stadium, Shanghai":"上海体育场","Jalan Besar Stadium, Singapore":"惹兰勿刹体育场"}.get(venue,venue)
+        label={"R16":"1/8决赛","QF":"1/4决赛","SF":"半决赛","F":"决赛"}[stage]
+        if stage!="F":
+            if len(indices)!=2 or n>1: continue
+            label+=("首回合","次回合")[n]
+        result.append(dict(id=f"afc-{start.year}-{key}-{n}",competition=competition,round=label,
+            start=start.isoformat(),home=home,away=away,venue=venue,status="scheduled",
+            source="AFC官网",source_url=url,revision=version))
+    return result
+
+def fetch_knockout(config):
+    url="https://www.the-afc.com/en/club/afc_champions_league_two/downloads.html"
+    page=html.unescape(fetch_bytes(url).decode())
+    result=[]
+    for link in dict.fromkeys(re.findall(r"https://assets\.the-afc\.com/[^\"'<> ]+?\.pdf",page)):
+        if not re.search("schedule|knockout",link,re.I): continue
+        try:
+            result.extend(parse_afc_pdf(fetch_bytes(link),"亚冠二级",config,link))
+        except Exception as exc:
+            print(f"AFC {link}: {exc}",file=sys.stderr)
+    return result
+
 def parse_afc_pdf(data: bytes, competition: str, config: dict, source_url: str) -> list[dict]:
     try:
         from pypdf import PdfReader
@@ -195,6 +251,9 @@ def parse_afc_pdf(data: bytes, competition: str, config: dict, source_url: str) 
     target="Shanghai Shenhua FC"; result=[]; output_tz=ZoneInfo(config["timezone"])
     for page in PdfReader(BytesIO(data)).pages:
         raw=page.extract_text() or ""
+        if "Shanghai Shenhua" in raw and ("Knockout Stage" in raw or re.search(r"\b(?:R16|QF|SF)-?\d+",raw)):
+            result.extend(knockout(raw,page.extract_text(extraction_mode="layout"),competition,source_url))
+            continue
         if target not in raw or "Day / Date" not in raw: continue
         flat=re.sub(r"\s+"," ",raw)
         match_part=flat.split("as of",1)[0]
@@ -226,7 +285,7 @@ def fetch_afc(config: dict) -> list[dict]:
                 if link not in pdf_urls: pdf_urls.append(link)
         for pdf_url in pdf_urls:
             result.extend(parse_afc_pdf(fetch_bytes(pdf_url),source["competition"],config,pdf_url))
-    return sorted({identity(e):e for e in result}.values(),key=lambda e:e["start"])
+    return result
 
 def html_text(raw: str) -> str:
     raw=re.sub(r"<(script|style)[^>]*>.*?</\1>"," ",raw,flags=re.I|re.S)
@@ -281,13 +340,13 @@ def merge(baseline: list[dict], official: list[dict], overrides: list[dict]) -> 
     # written to schedule.json by an earlier run.
     club_afc_slots={
         (datetime.fromisoformat(e["start"]).year,e.get("round",""))
-        for e in official
+        for e in baseline+official
         if e.get("source")=="上海申花官网" and e.get("competition","").startswith("亚冠") and e.get("round")
     }
     def superseded_afc_pdf(event: dict) -> bool:
         return (
             event.get("source")=="AFC官网"
-            and event.get("competition","").startswith("亚冠")
+            and not event.get("revision") and event.get("competition","").startswith("亚冠")
             and (datetime.fromisoformat(event["start"]).year,event.get("round","")) in club_afc_slots
         )
     # Cup round labels are not consistent between sources (for example,
@@ -307,7 +366,22 @@ def merge(baseline: list[dict], official: list[dict], overrides: list[dict]) -> 
     baseline=[e for e in baseline if not superseded_afc_pdf(e) and not superseded_cup(e)]
     official=[e for e in official if not superseded_afc_pdf(e) and not superseded_cup(e)]
     overrides=[e for e in overrides if not superseded_cup(e)]
-    events={identity(e):e for e in baseline}
+    # Resolve knockout fixtures before merging generic club round labels.
+    protected={}
+    for e in baseline+official:
+        if not e.get("revision"): continue
+        slot=(e["start"][:4],e["round"])
+        old=protected.get(slot)
+        if not old or e["revision"]>old["revision"]:
+            protected[slot]=e
+    def shadowed(e):
+        if not e["competition"].startswith("亚冠"): return False
+        return any(e["start"][:4]==year and (e["round"]==label or
+            (e["start"][5:7]<="06" and clean_team_name(e["home"])==p["home"] and clean_team_name(e["away"])==p["away"]))
+            for (year,label),p in protected.items())
+    events={identity(e):e for e in baseline if not shadowed(e)}
+    events.update({identity(e):e for e in protected.values()})
+    official=[e for e in official if not shadowed(e)]
     for event in official:
         old=events.get(identity(event))
         if old:
@@ -344,20 +418,20 @@ def fold(line: str) -> list[str]:
 
 def uid(event: dict) -> str:
     legacy=LEGACY_UIDS.get(base_identity(event))
-    if legacy and not str(event.get("id","")).startswith("afc-"): return legacy
+    if event["start"][:4]=="2026" and legacy and not str(event.get("id","")).startswith("afc-"): return legacy
     return hashlib.sha256(identity(event).encode()).hexdigest()[:20]+"@shenhua-calendar"
 
 def make_ics(events: list[dict], config: dict, updated_at: str) -> str:
     stamp=datetime.fromisoformat(updated_at).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     tz=config["timezone"]
-    lines=["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//joesysgs//Shanghai Shenhua Calendar//CN","CALSCALE:GREGORIAN","METHOD:PUBLISH","REFRESH-INTERVAL;VALUE=DURATION:PT6H","X-PUBLISHED-TTL:PT6H",f"X-WR-CALNAME:上海申花 {year_for(config)} 全赛事赛程",f"X-WR-TIMEZONE:{tz}","BEGIN:VTIMEZONE",f"TZID:{tz}","BEGIN:STANDARD","DTSTART:19700101T000000","TZOFFSETFROM:+0800","TZOFFSETTO:+0800","TZNAME:CST","END:STANDARD","END:VTIMEZONE"]
+    lines=["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//joesysgs//Shanghai Shenhua Calendar//CN","CALSCALE:GREGORIAN","METHOD:PUBLISH","REFRESH-INTERVAL;VALUE=DURATION:PT6H","X-PUBLISHED-TTL:PT6H",f"X-WR-CALNAME:上海申花 全赛事赛程",f"X-WR-TIMEZONE:{tz}","BEGIN:VTIMEZONE",f"TZID:{tz}","BEGIN:STANDARD","DTSTART:19700101T000000","TZOFFSETFROM:+0800","TZOFFSETTO:+0800","TZNAME:CST","END:STANDARD","END:VTIMEZONE"]
     for event in events:
         start=datetime.fromisoformat(event["start"]); end=start+timedelta(minutes=config["duration_minutes"])
         label=event["competition"]+event.get("round",""); home=event["home"]==config["team_name"]
         summary=f"{'🏟️' if home else '✈️'} {label}：{event['home']} vs {event['away']}"
         if event.get("status")=="postponed": summary="⏸️ [延期] "+summary.split(" ",1)[-1]
         description=f"{label}\\n主队：{event['home']}\\n客队：{event['away']}\\n数据来源：{event.get('source','')}\\n开球时间为北京时间；赛程可能调整。"
-        lines += ["BEGIN:VEVENT",f"UID:{uid(event)}",f"DTSTAMP:{stamp}","SEQUENCE:1",f"DTSTART;TZID={tz}:{start:%Y%m%dT%H%M%S}",f"DTEND;TZID={tz}:{end:%Y%m%dT%H%M%S}",f"SUMMARY:{escape(summary)}",f"LOCATION:{escape(event['venue'])}",f"DESCRIPTION:{escape(description)}",f"CATEGORIES:上海申花\\,{event['competition']}","BEGIN:VALARM","ACTION:DISPLAY",f"DESCRIPTION:{escape(summary)}","TRIGGER:-P1D","END:VALARM","BEGIN:VALARM","ACTION:DISPLAY",f"DESCRIPTION:{escape(summary)}","TRIGGER:-PT3H","END:VALARM","END:VEVENT"]
+        lines += ["BEGIN:VEVENT",f"UID:{uid(event)}",f"DTSTAMP:{stamp}",f"SEQUENCE:{event.get('revision','1').replace('-','')}",f"DTSTART;TZID={tz}:{start:%Y%m%dT%H%M%S}",f"DTEND;TZID={tz}:{end:%Y%m%dT%H%M%S}",f"SUMMARY:{escape(summary)}",f"LOCATION:{escape(event['venue'])}",f"DESCRIPTION:{escape(description)}",f"CATEGORIES:上海申花\\,{event['competition']}","BEGIN:VALARM","ACTION:DISPLAY",f"DESCRIPTION:{escape(summary)}","TRIGGER:-P1D","END:VALARM","BEGIN:VALARM","ACTION:DISPLAY",f"DESCRIPTION:{escape(summary)}","TRIGGER:-PT3H","END:VALARM","END:VEVENT"]
     lines.append("END:VCALENDAR")
     return "\r\n".join(part for line in lines for part in fold(line))+"\r\n"
 
@@ -373,19 +447,19 @@ def main() -> int:
     config=read_json(CONFIG,{}); schedule=read_json(SCHEDULE,{"events":[]}); baseline=schedule["events"]; overrides=read_json(OVERRIDES,{"events":[]})["events"]
     official=[]; source_counts={}
     if not args.offline:
-        fetchers=(("申花官网",fetch_official),("中国足协",fetch_cfa_announcements),("AFC",fetch_afc),("中足联",fetch_cfl))
+        fetchers=(("申花官网",fetch_official),("中国足协",fetch_cfa_announcements),("AFC淘汰赛",fetch_knockout),("AFC",fetch_afc),("中足联",fetch_cfl),("下季中足联",lambda c:fetch_cfl(dict(c,season=year_for(c)+1))))
         for source_name,fetcher in fetchers:
             try:
                 found=fetcher(config)
                 if source_name=="申花官网" and len(found)<config["official_minimum_events"]:
-                    print(f"{source_name}仅返回{len(found)}场，忽略本次结果",file=sys.stderr); found=[]
-                if source_name=="中足联" and found and len(found)<20:
+                    print(f"{source_name}仅返回{len(found)}场，仅保留亚冠",file=sys.stderr); found=[e for e in found if e["competition"].startswith("亚冠")]
+                if source_name.endswith("中足联") and found and len(found)<20:
                     print(f"{source_name}仅返回{len(found)}场中超，忽略本次结果",file=sys.stderr); found=[]
                 source_counts[source_name]=len(found); official.extend(found)
             except Exception as exc:
                 source_counts[source_name]=0; print(f"{source_name}不可用，保留其他来源和旧数据：{exc}",file=sys.stderr)
     events=merge(baseline,official,overrides)
-    current=[e for e in events if datetime.fromisoformat(e["start"]).year==year_for(config)]
+    current=[e for e in events if datetime.fromisoformat(e["start"]).year in (year_for(config),year_for(config)+1)]
     if current: events=current
     validate(events,config)
     updated=schedule.get("updated_at") or datetime.now(timezone.utc).isoformat()

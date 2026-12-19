@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-18T22:09:07.326770+00:00",
+  "updated_at": "2026-12-19T14:16:18.440027+00:00",
   "events": [
     {
       "id": "sh-2026-acl-1",
@@ -451,6 +451,32 @@
       "venue": "昆山奥体中心体育场",
       "status": "已结束",
       "source": "上海申花官网"
+    },
+    {
+      "id": "afc-2027-R16-5-0",
+      "competition": "亚冠二级",
+      "round": "1/8决赛首回合",
+      "start": "2027-02-10T20:15:00+08:00",
+      "home": "上海申花",
+      "away": "狮城水手",
+      "venue": "上海体育场",
+      "status": "scheduled",
+      "source": "AFC官网",
+      "source_url": "https://assets.the-afc.com/2026-27_ACL_Two/Draw/Knockout_Stage/Download/Encl---Draw-Results-%26-Match-Schedule.pdf",
+      "revision": "2026-12-17"
+    },
+    {
+      "id": "afc-2027-R16-5-1",
+      "competition": "亚冠二级",
+      "round": "1/8决赛次回合",
+      "start": "2027-02-17T20:15:00+08:00",
+      "home": "狮城水手",
+      "away": "上海申花",
+      "venue": "惹兰勿刹体育场",
+      "status": "scheduled",
+      "source": "AFC官网",
+      "source_url": "https://assets.the-afc.com/2026-27_ACL_Two/Draw/Knockout_Stage/Download/Encl---Draw-Results-%26-Match-Schedule.pdf",
+      "revision": "2026-12-17"
     }
   ]
 }
